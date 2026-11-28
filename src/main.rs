@@ -98,7 +98,7 @@ fn cmd_help() {
     write_str(b"  ls [path]     list directory (default /, relative ok)\n");
     write_str(b"  cat <file>    print file (relative ok)\n");
     write_str(b"  echo <...>    print args\n");
-    write_str(b"  run <name>    run /bin/<name>, print exit code\n");
+    write_str(b"  run <name> [args...]    run /bin/<name>, print exit code\n");
     write_str(b"  clear         clear screen\n");
     write_str(b"  exit          exit shell\n");
 }
@@ -167,11 +167,11 @@ fn cmd_echo(args: &[Arg], line: &[u8]) {
     write_str(b"\n");
 }
 
-fn cmd_run(arg: Option<Arg>, line: &[u8], prog: &mut [u8; 256]) {
-    let span = match arg {
-        Some(a) => a,
+fn cmd_run(args: &[Arg], line: &[u8], prog: &mut [u8; 256]) {
+    let span = match args.first() {
+        Some(&a) => a,
         None => {
-            write_str(b"usage: run <name>  (runs /bin/<name>)\n");
+            write_str(b"usage: run <name> [args...]\n");
             return;
         }
     };
@@ -216,7 +216,11 @@ fn cmd_run(arg: Option<Arg>, line: &[u8], prog: &mut [u8; 256]) {
         prog[n] = 0;
     }
 
-    let code = sys_exec(&prog[..]);
+    let arguments = match args.get(1).zip(args.last()) {
+        Some((first, last)) => &line[first.0..last.0 + last.1 + 1],
+        None => &[],
+    };
+    let code = sys_exec(&prog[..], arguments);
     if code < 0 {
         puterr(b"run", path_nul(prog), code);
         return;
@@ -267,27 +271,45 @@ fn read_line(line: &mut [u8; 256]) -> usize {
     len
 }
 
-fn split(line: &[u8], len: usize, argv: &mut [Arg; 8]) -> usize {
-    let mut argc = 0usize;
-    let mut i = 0usize;
-    while i < len {
-        while i < len && (line[i] == b' ' || line[i] == b'\t') {
-            i += 1;
+fn split(line: &mut [u8], len: usize, argv: &mut [Arg]) -> Option<usize> {
+    let mut argc = 0;
+    let mut read = 0;
+    let mut write = 0;
+    while read < len {
+        while read < len && line[read].is_ascii_whitespace() {
+            read += 1;
         }
-        if i >= len {
+        if read == len {
             break;
         }
-        if argc >= argv.len() {
-            break;
+        let start = write;
+        let mut quote = None;
+        while read < len {
+            let byte = line[read];
+            read += 1;
+            if let Some(delimiter) = quote {
+                if byte == delimiter {
+                    quote = None;
+                    continue;
+                }
+            } else if byte == b'"' || byte == b'\'' {
+                quote = Some(byte);
+                continue;
+            } else if byte.is_ascii_whitespace() {
+                break;
+            }
+            line[write] = byte;
+            write += 1;
         }
-        let s = i;
-        while i < len && line[i] != b' ' && line[i] != b'\t' {
-            i += 1;
+        if quote.is_some() {
+            return None;
         }
-        argv[argc] = (s, i - s);
+        *argv.get_mut(argc)? = (start, write - start);
         argc += 1;
+        line[write] = 0;
+        write += 1;
     }
-    argc
+    Some(argc)
 }
 
 fn eq_span(line: &[u8], a: &Arg, lit: &[u8]) -> bool {
@@ -295,13 +317,6 @@ fn eq_span(line: &[u8], a: &Arg, lit: &[u8]) -> bool {
         return false;
     }
     &line[a.0..a.0 + a.1] == lit
-}
-
-fn nul_term(line: &mut [u8], a: &Arg) {
-    let e = a.0 + a.1;
-    if e < line.len() {
-        line[e] = 0;
-    }
 }
 
 fn run_line(
@@ -312,15 +327,14 @@ fn run_line(
     prog: &mut [u8; 256],
     path: &mut [u8; 256],
 ) {
-    let mut argv: [Arg; 8] = [(0, 0); 8];
-    let argc = split(&line[..], len, &mut argv);
+    let mut argv = [(0, 0); 16];
+    let Some(argc) = split(line, len, &mut argv) else {
+        write_str(b"invalid command line or too many arguments\n");
+        return;
+    };
     if argc == 0 {
         return;
     }
-    for k in 0..argc {
-        nul_term(line, &argv[k]);
-    }
-
     if eq_span(line, &argv[0], b"help") {
         cmd_help();
     } else if eq_span(line, &argv[0], b"ls") {
@@ -340,8 +354,7 @@ fn run_line(
     } else if eq_span(line, &argv[0], b"echo") {
         cmd_echo(&argv[1..argc], &line[..]);
     } else if eq_span(line, &argv[0], b"run") {
-        let a = if argc > 1 { Some(argv[1]) } else { None };
-        cmd_run(a, &line[..], prog);
+        cmd_run(&argv[1..argc], &line[..], prog);
     } else if eq_span(line, &argv[0], b"clear") {
         cmd_clear();
     } else if eq_span(line, &argv[0], b"exit") {

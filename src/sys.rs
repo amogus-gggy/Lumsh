@@ -92,8 +92,16 @@ pub fn sys_clear() {
 }
 
 #[inline(always)]
-pub fn sys_exec(path: &[u8]) -> i64 {
-    unsafe { trap(SYS_EXEC, path.as_ptr() as u64, 0, 0, 0) as i64 }
+pub fn sys_exec(path: &[u8], arguments: &[u8]) -> i64 {
+    unsafe {
+        trap(
+            SYS_EXEC,
+            path.as_ptr() as u64,
+            arguments.as_ptr() as u64,
+            arguments.len() as u64,
+            0,
+        ) as i64
+    }
 }
 
 pub fn slen(s: &[u8]) -> usize {
