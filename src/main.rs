@@ -379,6 +379,13 @@ fn run_line(
 }
 
 fn sh_main() -> ! {
+    let mut desktop = [0u8; 1];
+    if sys_fs_read(b"/.desktop\0", &mut desktop, 0) == 1 {
+        let status = sys_exec(b"/bin/lumdesk\0", &[]);
+        write_code(b"Lumdesk stopped with status ", status);
+        sys_exit(status);
+    }
+
     let mut line = [0u8; 256];
     let mut list = [0u8; 1024];
     let mut io = [0u8; 512];
